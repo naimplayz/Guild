@@ -671,8 +671,8 @@ button.dtl-btn.accent{background:rgba(173,80,255,.12)!important;border-color:rgb
   button.gc-pill-btn.del-ic{width:100%!important;grid-column:1/-1}
 }
 @media(max-width:768px){
-  html,body{background-attachment:scroll!important;background-size:auto!important;animation:none!important;overscroll-behavior-y:contain}
-  body{touch-action:pan-y;-webkit-overflow-scrolling:touch}
+  html,body{background-attachment:scroll!important;background-size:auto!important;animation:none!important}
+  body{-webkit-overflow-scrolling:touch}
   button,input[type="button"],input[type="submit"],.topbar,.nav,.card:not(.guild-card),.guild-card,.clan-hero,.clan-map-wrap,.glory-chart-card,.squad-toolbar,.buy-banner,.modal,.notice-modal,.launch-modal-box,.gc-bot-tile,.jxe-pop-card,.jxe-pop-bg,.modal-bg,.notice-modal-bg,.premium-load,.avatar-menu,.toast{
     -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
   }
@@ -686,6 +686,50 @@ button.dtl-btn.accent{background:rgba(173,80,255,.12)!important;border-color:rgb
   .jxe-pop-bg,.modal-bg,.notice-modal-bg,.premium-load{background:rgba(6,7,6,.86)!important}
   .guild-card,.card,.clan-hero,.clan-map-wrap,.glory-chart-card{contain:layout style}
   *{transition-duration:.1s!important}
+}
+
+/* ===================================================================
+   MOBILE SCROLL FIX — keep this block LAST so nothing can override it
+   =================================================================== */
+html{
+  height:auto!important;
+  max-height:none!important;
+  overflow-x:clip!important;
+  overflow-y:auto!important;
+  overscroll-behavior-y:auto!important;
+  touch-action:auto!important;
+}
+body{
+  height:auto!important;
+  max-height:none!important;
+  min-height:100vh!important;
+  overflow-x:clip!important;
+  overflow-y:visible!important;
+  overscroll-behavior-y:auto!important;
+  touch-action:auto!important;
+  -webkit-overflow-scrolling:touch;
+  padding-bottom:calc(96px + env(safe-area-inset-bottom,0px))!important;
+}
+/* Inactive overlays must NEVER capture finger touches / block scrolling */
+.premium-load:not(.active),
+.modal-bg:not(.active),
+.notice-modal-bg:not(.active),
+.jxe-pop-bg:not(.active){pointer-events:none!important}
+/* Overlays scroll internally on short phone screens (launch modal etc.) */
+.premium-load{
+  display:flex!important;
+  align-items:flex-start!important;
+  justify-content:center!important;
+  overflow-y:auto!important;
+  -webkit-overflow-scrolling:touch!important;
+  padding:14px!important;
+}
+.premium-load .launch-modal-box,
+.premium-load .premium-box{margin:auto!important;max-height:none!important}
+.modal-bg{overflow-y:auto!important;-webkit-overflow-scrolling:touch!important}
+@media(max-width:600px){
+  .premium-load{padding:10px!important}
+  .modal-bg{padding:0!important}
 }
 </style>
 </head>
