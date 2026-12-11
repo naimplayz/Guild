@@ -791,15 +791,23 @@ body{
                     <input id="g-clan" type="text" placeholder="Enter guild ID (e.g. 3101807266)" inputmode="numeric"></div>
                 <div class="field"><label><i class="fa-solid fa-robot"></i>Squad Size</label>
                     <select id="g-count">
-                        <option value="1">1 Bot</option>
-                        <option value="2">2 Bots</option>
-                        <option value="3">3 Bots</option>
-                        <option value="4" selected>4 Bots (Full Squad)</option>
+                        <option value="4" selected>4 Bots (1 Squad x 4)</option>
+                        <option value="8">8 Bots (2 Squads x 4)</option>
+                        <option value="12">12 Bots (3 Squads x 4)</option>
+                        <option value="16">16 Bots (4 Squads x 4)</option>
+                        <option value="20">20 Bots (5 Squads x 4)</option>
+                        <option value="24">24 Bots (6 Squads x 4)</option>
+                        <option value="28">28 Bots (7 Squads x 4)</option>
+                        <option value="32">32 Bots (8 Squads x 4)</option>
+                        <option value="36">36 Bots (9 Squads x 4)</option>
+                        <option value="40">40 Bots (10 Squads x 4)</option>
+                        <option value="44">44 Bots (11 Squads x 4)</option>
+                        <option value="48">48 Bots (12 Squads x 4)</option>
                     </select></div>
             </div>
 
             <div class="launch-footer">
-                <div class="lf-note"><i class="fa-solid fa-shield-halved"></i><span>Isolated 4-bot squads run independently in parallel.</span></div>
+                <div class="lf-note"><i class="fa-solid fa-shield-halved"></i><span>8+ bots are created as separate 4-bot squads, launched one after another.</span></div>
                 <div class="lf-cost">Cost: <span id="g-cost">4 credits</span></div>
             </div>
 
@@ -1037,7 +1045,7 @@ async function loadMe(){
 }
 
 function updateLaunchButton(){
-    const count = parseInt(document.getElementById("g-count").value, 10) || 1;
+    const count = Math.max(4, parseInt(document.getElementById("g-count").value, 10) || 4);
     document.getElementById("g-cost").innerText = count + " credit" + (count > 1 ? "s" : "");
     const btn = document.getElementById("launch-btn");
     const txt = document.getElementById("launch-text");
@@ -1680,6 +1688,7 @@ function renderGuildCard(team, accs, logs, statsData){
         ${botChipsHtml ? `<div class="gc-bots-row">${botChipsHtml}</div>` : ""}
         ${latestMsg ? `<div class="gc-feed-line"><i></i><span>${esc(latestMsg)}</span></div>` : ""}
         <div class="gc-bar-actions">
+            <button type="button" class="gc-pill-btn emerald" onclick="joinGuild('${sqKey}')"><i class="fa-solid fa-user-plus"></i>Join Guild</button>
             <button type="button" class="gc-pill-btn accent" onclick="restartGuild('${sqKey}')"><i class="fa-solid fa-rotate"></i>Restart</button>
             <button type="button" class="gc-pill-btn" onclick="togglePauseGuild('${sqKey}')"><i class="fa-solid ${isPaused ? "fa-play" : "fa-pause"}"></i>${isPaused ? "Resume" : "Pause"}</button>
             <button type="button" class="gc-pill-btn" onclick="showGuildDetails('${sqKey}')"><i class="fa-solid fa-sliders"></i>Details</button>
@@ -1803,6 +1812,32 @@ function uiConfirm(opts){
     document.addEventListener("keydown", e => { if(e.key === "Escape" && bg && bg.classList.contains("active")) _closeUiConfirm(false); });
 })();
 
+async function joinGuild(groupId){
+    const team = _findSquad(groupId);
+    if(!team) return;
+    const gid = String(team.group_id || team.clan_id || groupId);
+    const ok = await uiConfirm({
+        eyebrow: "Guild Control",
+        title: "Send Guild Join",
+        message: "Squad #" + gid + " er je bot gula ekhono guild e nai, shudhu tader join request abar pathano hobe.",
+        confirmText: "Join",
+        icon: "fa-user-plus"
+    });
+    if(!ok) return;
+    try{
+        const r = await fetch("/api/team/join", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({group_id: gid})});
+        const d = await r.json();
+        if(d.ok){
+            if(d.sent > 0) toast(d.sent + " join sent · " + d.skipped + " already in guild", "info");
+            else if(d.failed > 0) toast("Join failed for " + d.failed + " bot(s)", "error");
+            else toast("All " + d.total + " bots already in guild", "info");
+        }else{
+            toast(d.error || "Join failed", "error");
+        }
+        setTimeout(loadBots, 1500);
+    }catch(e){ toast("Join failed", "error"); }
+}
+
 async function restartGuild(groupId){
     const team = _findSquad(groupId);
     if(!team) return;
@@ -1900,6 +1935,7 @@ function showGuildDetails(groupId){
         </div>
         <div class="dtl-bar">
             <button type="button" class="dtl-bar-btn emerald" onclick="refreshClanLive('${escAttr(clanId)}','${escAttr(team.region || "BD")}',this).then(()=>showGuildDetails('${escAttr(gid)}'))"><i class="fa-solid fa-arrows-rotate"></i>Sync Live</button>
+            <button type="button" class="dtl-bar-btn emerald" onclick="closeDetailsModal();joinGuild('${escAttr(gid)}')"><i class="fa-solid fa-user-plus"></i>Join Guild</button>
             <button type="button" class="dtl-bar-btn" onclick="togglePauseGuild('${escAttr(gid)}');closeDetailsModal()"><i class="fa-solid ${allPaused ? "fa-play" : "fa-pause"}"></i>${allPaused ? "Resume" : "Pause"}</button>
             <button type="button" class="dtl-bar-btn gold" onclick="closeDetailsModal();restartGuild('${escAttr(gid)}')"><i class="fa-solid fa-rotate"></i>Restart</button>
         </div>
@@ -2053,9 +2089,10 @@ function _renderLaunchProgress(meta, fallbackTotal){
 
 async function launchGroup(){
     const clan = document.getElementById("g-clan").value.trim();
-    const count = parseInt(document.getElementById("g-count").value, 10);
+    const count = Math.max(4, parseInt(document.getElementById("g-count").value, 10) || 4);
     const region = document.getElementById("g-region").value;
     if(!clan){ toast("Enter Clan ID", "error"); return; }
+    if(count < 4){ toast("Minimum 4 bots (one full squad) required", "error"); return; }
     if(me.credits < count){ toast("Not enough credits", "error"); return; }
 
     const launchButton = document.getElementById("launch-btn");
