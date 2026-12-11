@@ -2704,6 +2704,7 @@ async def api_account_restart(request):
         clan = None
         gid = "default"
         launch_uid = alt_auth
+        restart_account = None
         for a in load_accounts():
             if str(a.get("uid")) in (uid, alt_auth) or str(a.get("account_id")) in (uid, resolved_key):
                 pwd = a.get("password", "")
@@ -2718,6 +2719,7 @@ async def api_account_restart(request):
                         clan = t.get("clan_id")
                         gid = str(t.get("group_id") or t.get("clan_id") or "default")
                         launch_uid = str(a.get("uid") or launch_uid)
+                        restart_account = dict(a)
                         break
                 if pwd:
                     break
@@ -2733,6 +2735,9 @@ async def api_account_restart(request):
             bot_state.account_workers[launch_uid] = task
             bot_state.update_status(resolved_key, "CONNECTING", 0)
             bot_state.log(f"[RESTART] Restarted bot worker for UID {launch_uid}", "info")
+            # Ei bot guild e na dokte parle abar join request pathai
+            if clan and restart_account:
+                _schedule_guild_join_resend([restart_account], clan, reg or "BD", f"bot {launch_uid}")
             return aiohttp.web.json_response({"ok": True, "message": f"Worker restarted for {launch_uid}"})
         return aiohttp.web.json_response({"ok": False, "error": "Account not found"})
     except Exception as e:
@@ -3044,6 +3049,131 @@ async def api_team_delete(request):
     return aiohttp.web.json_response({"ok": True, "deleted": len(paths)})
 
 
+# ==================== GUILD JOIN RESEND ON RESTART ====================
+def _account_join_token(a: dict) -> str:
+    """Best-effort fresh JWT for guild join: live bot state -> team file -> cache."""
+    uid = str(a.get("uid") or a.get("account_id") or "")
+    aid = str(a.get("account_id") or uid)
+    live = bot_state.get_account(uid) or bot_state.get_account(aid) or {}
+    # Live token age theke fresh, tai prothome oita try kori
+    token = str(live.get("token") or "")
+    if not token:
+        token = str(a.get("jwt_token") or a.get("token") or "")
+    if token:
+        return token
+    for key in (uid, aid, str(live.get("uid") or "")):
+        if not key:
+            continue
+        try:
+            c = cache_get(key) or br_engine.cache_get(key)
+        except Exception:
+            c = None
+        if isinstance(c, dict):
+            token = str(c.get("token") or c.get("access_token") or "")
+            if token:
+                return token
+    return ""
+
+
+async def _resend_guild_joins(accounts: list, clan_id: str, region: str = "BD",
+                              delay: float = 4.0, reason: str = "restart") -> list:
+    """Restart er por guild join request abar pathai.
+
+    Guild member list theke check kore jara ekhono member na, shudhu tader
+    jonno abar /RequestJoinClan pathano hoy. Member list na paoa gele
+    sob bot ke pathano hoy (already-joined bot hole server ignore kore).
+    Retry dorkar hole sei account list return kore.
+    """
+    clan_id = str(clan_id or "").strip()
+    if not clan_id or not accounts:
+        return []
+    try:
+        await asyncio.sleep(max(0.0, delay))
+    except asyncio.CancelledError:
+        return []
+
+    reg = str(region or "BD").upper()
+
+    # Live member list — jara already guild e ache tader skip korar jonno.
+    member_ids = set()
+    try:
+        info = await asyncio.wait_for(
+            fetch_clan_info_live(clan_id, region=reg, force=True), timeout=15.0
+        )
+        if info and info.get("sync_ok") and info.get("member_glory"):
+            member_ids = {str(k) for k in info.get("member_glory", {}).keys()}
+    except Exception:
+        member_ids = set()
+
+    sent = 0
+    skipped = 0
+    failed = 0
+    retry_accounts = []
+    for a in accounts:
+        uid = str(a.get("uid") or a.get("account_id") or "")
+        aid = str(a.get("account_id") or uid)
+        if not uid:
+            continue
+        live = bot_state.get_account(uid) or bot_state.get_account(aid) or {}
+        live_uid = str(live.get("uid") or "")
+        if member_ids and (uid in member_ids or aid in member_ids or (live_uid and live_uid in member_ids)):
+            skipped += 1
+            continue
+        token = _account_join_token(a)
+        if not token:
+            failed += 1
+            retry_accounts.append(a)
+            continue
+        try:
+            ok, _err = await join_clan(token, clan_id, region=reg, server_url=a.get("server_url"))
+        except Exception:
+            ok = False
+        if ok:
+            sent += 1
+        else:
+            failed += 1
+            retry_accounts.append(a)
+        await asyncio.sleep(0.3)
+
+    if sent or failed:
+        bot_state.log(
+            f"[GUILD-JOIN] {reason}: guild {clan_id} -> resent={sent}, "
+            f"already_member={skipped}, failed/no-token={failed}",
+            "success" if sent and not failed else "info",
+        )
+    return retry_accounts
+
+
+async def _resend_guild_joins_after_restart(accounts: list, clan_id: str, region: str = "BD",
+                                            reason: str = "restart") -> None:
+    """Token paoa/first send fail hole ekbar retry kore guild join resend kore."""
+    try:
+        retry_accounts = await _resend_guild_joins(
+            accounts, clan_id, region=region, delay=4.0, reason=reason
+        )
+        if retry_accounts:
+            await asyncio.sleep(10.0)
+            await _resend_guild_joins(
+                retry_accounts, clan_id, region=region, delay=0.0, reason=reason + " retry"
+            )
+    except Exception as e:
+        bot_state.log(f"[GUILD-JOIN] resend task error: {e}", "warning")
+
+
+def _schedule_guild_join_resend(accounts: list, clan_id: str, region: str = "BD",
+                                reason: str = "restart") -> None:
+    """Create the background resend task safely (no-op outside a running loop)."""
+    if not clan_id or not accounts:
+        return
+    try:
+        asyncio.create_task(_resend_guild_joins_after_restart(
+            [dict(a) for a in accounts if isinstance(a, dict)],
+            str(clan_id), region=region, reason=reason
+        ))
+    except Exception:
+        pass
+
+
 def _restart_team_accounts(t: dict) -> int:
     """Cancel existing workers/matches for a team dict and respawn fresh loops."""
     reg = str(t.get("region") or "BD").upper()
@@ -3076,6 +3206,9 @@ def _restart_team_accounts(t: dict) -> int:
             bot_state.update_status(resolved, "CONNECTING", 0)
             affected += 1
     bot_state.log(f"[SQUAD] Restarted squad #{gid} ({affected} bots)", "info")
+    # Restart er por jara guild e join korte pare ni, tader abar join request pathai
+    if clan and affected:
+        _schedule_guild_join_resend(t.get("accounts", []), clan, reg, f"squad #{gid}")
     return affected
 
 
